@@ -34,8 +34,7 @@ RUN_EXECUTE = False
 RUN_ASSUME_YES = False
 RUN_OUTPUT_PATH: str | None = None
 RUN_REPORT_ROW_LIMIT = 50_000
-# Set this only when the SPDM backend is not already the PyCharm content root.
-RUN_PROJECT_ROOT: str | None = None
+RUN_BACKEND_ROOT = Path("/Users/TrongKieu/untitled/XX0_SPDM-Backend-")
 
 PROJECT_TABLE = "project_info"
 PROJECT_KEY = "id"
@@ -1064,16 +1063,11 @@ def print_plan(plan: MergePlan, database: str, host: str, report_path: Path) -> 
 
 
 def initialize_django():
-    # When copied under <backend>/utils/Tools*, parents[2] is the Django root.
-    # A PyCharm content root or SPDM_PROJECT_ROOT may also provide the project.
-    configured_root = RUN_PROJECT_ROOT or os.environ.get("SPDM_PROJECT_ROOT")
-    candidates = [Path(configured_root).expanduser()] if configured_root else []
-    candidates.extend([Path.cwd(), Path(__file__).resolve().parents[2]])
-    for candidate in candidates:
-        if (candidate / "backend" / "settings.py").is_file():
-            if str(candidate) not in sys.path:
-                sys.path.insert(0, str(candidate))
-            break
+    root = RUN_BACKEND_ROOT.expanduser().resolve()
+    if not (root / "backend" / "settings.py").is_file():
+        raise ValueError(f"Invalid RUN_BACKEND_ROOT: {root}")
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings")
     import django
 

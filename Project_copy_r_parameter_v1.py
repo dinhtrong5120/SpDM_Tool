@@ -27,6 +27,7 @@ RUN_DESTINATIONS = [
 # Mặc định chỉ preview và xuất Excel. Chỉ bật sau khi kiểm tra báo cáo.
 RUN_EXECUTE = False
 RUN_ASSUME_YES = False
+RUN_BACKEND_ROOT = Path("/Users/TrongKieu/untitled/XX0_SPDM-Backend-")
 RUN_REPORT_DIRECTORY = Path(__file__).resolve().parent / "output"
 
 
@@ -37,7 +38,9 @@ def main() -> int:
 
     import django
 
-    project_root = Path(__file__).resolve().parents[2]
+    project_root = RUN_BACKEND_ROOT
+    if not (project_root / "backend" / "settings.py").is_file():
+        raise ValueError(f"Invalid RUN_BACKEND_ROOT: {project_root}")
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings")

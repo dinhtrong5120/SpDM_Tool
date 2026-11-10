@@ -17,7 +17,8 @@ from typing import Iterable, Sequence
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+RUN_BACKEND_ROOT = Path("/Users/TrongKieu/untitled/XX0_SPDM-Backend-")
+PROJECT_ROOT = RUN_BACKEND_ROOT
 
 # Khi chạy trực tiếp, phải khởi tạo Django trước khi import database connection.
 # Cách này giống utils/update_member_list.py và các script khác trong project.
@@ -26,6 +27,8 @@ if __name__ == "__main__":
 
     import django
 
+    if not (RUN_BACKEND_ROOT / "backend" / "settings.py").is_file():
+        raise ValueError(f"Invalid RUN_BACKEND_ROOT: {RUN_BACKEND_ROOT}")
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings")

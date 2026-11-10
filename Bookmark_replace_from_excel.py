@@ -1,4 +1,5 @@
-"""Replace ALL bookmark rows from the named Excel sheet; preview by default.
+"""Replace ALL bookmark rows from the project-matched query on the same database.
+Preview by default. The Excel workbook is a report and backup only.
 
 PyCharm: set RUN_BACKEND_ROOT to a checkout containing backend/settings.py,
 preview, then set RUN_EXECUTE=True and type the displayed confirmation.
@@ -18,122 +19,112 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill
 
 RUN_BACKEND_ROOT = Path('/Users/TrongKieu/untitled/XX0_SPDM-Backend-')
-RUN_INPUT_FILE = Path('/Users/TrongKieu/Downloads/all_bookmarks.xlsx')
-RUN_SHEET = 'Result 1'
-RUN_EXECUTE = False
+RUN_EXECUTE = True
 RUN_REPORT_DIR = Path(__file__).resolve().parent / 'output' / 'bookmark_replace'
 HEADERS = ('Username', 'Project', 'Destination', 'Drivetrain', 'Powertrain',
            'Body type', 'Lot', 'Phase', 'Family')
+REPORT_ONLY_FIELDS = {'Body type', 'Family'}
 
 
-def load_rows(path, sheet):
-    """Preserve text identifiers; ignore blank rows and flag exact duplicates."""
-    wb = openpyxl.load_workbook(path, read_only=True, data_only=False)
-    try:
-        ws = wb[sheet]
-        iterator = ws.iter_rows(values_only=True)
-        header = next(iterator, ())
-        if tuple(header) != HEADERS:
-            raise ValueError(f'Expected exactly these headers: {HEADERS}; got {header}')
-        rows, seen = [], set()
-        for number, raw in enumerate(iterator, 2):
-            if not any(v is not None and v != '' for v in raw):
-                continue
-            if len(raw) != len(HEADERS):
-                raise ValueError(f'Excel row {number}: expected 9 columns.')
-            values = []
-            for name, value in zip(HEADERS, raw):
-                if value is None or value == '':
-                    if name != 'Family':
-                        raise ValueError(f'Excel row {number}: {name} is required.')
-                    value = ''
-                if not isinstance(value, str) or value.startswith('='):
-                    raise ValueError(f'Excel row {number}: {name} must be literal text.')
-                value = value.strip()
-                if not value and name != 'Family':
-                    raise ValueError(f'Excel row {number}: {name} is blank after trimming.')
-                values.append(value)
-            values = tuple(values)
-            rows.append({'row': number, 'values': values, 'duplicate': values in seen,
-                         'trimmed': any(isinstance(v, str) and v != v.strip() for v in raw)})
-            seen.add(values)
-        if not rows:
-            raise ValueError('Empty input: refusing to erase bookmark.')
-        return rows
-    finally:
-        wb.close()
+SOURCE_QUERY = """
+    WITH bookmarks AS (
+        SELECT
+            employee_number AS username,
+            bookmark_number,
+            MAX(CASE WHEN category = 0 THEN value END) AS powertrain,
+            MAX(CASE WHEN category = 1 THEN value END) AS project_code,
+            MAX(CASE WHEN category = 2 THEN value END) AS destination_id,
+            MAX(CASE WHEN category = 3 THEN value END) AS drivetrain_id,
+            MAX(CASE WHEN category = 4 THEN value END) AS lot_id,
+            MAX(CASE WHEN category = 5 THEN value END) AS phase_id
+        FROM bookmark
+        GROUP BY employee_number, bookmark_number
+    ),
+    projects AS (
+        SELECT
+            pjf.id AS project_id,
+            pjf.project_code,
+            stp.destination_id,
+            stp.drivetrain_id,
+            pjf.lot_id,
+            archi.architecturename AS powertrain,
+            dest.destination,
+            dt.drivetrain,
+            bt.body_type,
+            lt.lot,
+            fam.family_code
+        FROM project_info AS pjf
+        JOIN setup AS stp ON stp.id = pjf.setup_id
+        JOIN architecture AS archi ON archi.id = stp.architecture_id
+        JOIN destination AS dest ON dest.id = stp.destination_id
+        JOIN drivetrain AS dt ON dt.id = stp.drivetrain_id
+        JOIN body_type AS bt ON bt.id = stp.body_type_id
+        JOIN lot AS lt ON lt.id = pjf.lot_id
+        LEFT JOIN family AS fam ON fam.id = pjf.family_id
+    )
+    SELECT
+        b.username, p.project_code, p.destination, p.drivetrain, p.powertrain,
+        p.body_type, p.lot, ph.phase, p.family_code,
+        b.bookmark_number, p.project_id, p.destination_id, p.drivetrain_id, p.lot_id, ph.id
+    FROM bookmarks AS b
+    JOIN projects AS p
+        ON p.project_code = b.project_code
+       AND p.powertrain = b.powertrain
+       AND CAST(p.destination_id AS CHAR) = b.destination_id
+       AND CAST(p.drivetrain_id AS CHAR) = b.drivetrain_id
+       AND CAST(p.lot_id AS CHAR) = b.lot_id
+    LEFT JOIN phase AS ph ON CAST(ph.id AS CHAR) = b.phase_id
+    ORDER BY b.username, b.bookmark_number, p.project_id
+"""
 
 
-def one_id(cur, table, column, value):
-    # Identifiers come exclusively from the hard-coded calls below.
-    cur.execute(f'SELECT id FROM `{table}` WHERE `{column}` = %s', [value])
-    matches = cur.fetchall()
-    if len(matches) != 1:
-        raise ValueError(f'{table}: {value!r} resolves to {len(matches)} IDs; expected 1.')
-    return int(matches[0][0])
+def read_source_rows(cur):
+    cur.execute(SOURCE_QUERY)
+    rows = cur.fetchall()
+    if not rows:
+        raise ValueError('Source query returned no rows; refusing to erase bookmark.')
+    return rows
 
 
 def build_plan(cur, rows):
-    """Validate every distinct input row, then encode the six-category schema."""
+    """Encode the query result using its IDs and keep display values for the report."""
     cur.execute('SELECT employee_number FROM user_table')
     employees = {str(r[0]) for r in cur.fetchall()}
     cur.execute('SELECT username FROM auth_user')
     users = {str(r[0]) for r in cur.fetchall()}
     counters, identities, inserts, details = Counter(), {}, [], []
-    cache = {}
-    for row in rows:
-        username, project, dest, drive, power, body, lot, phase, family = row['values']
-        detail = [row['row'], *row['values'], None, None, None, '',
-                  'N/A (bookmark only)', '']
-        details.append(detail)
-        if row['duplicate']:
-            detail[-3] = 'SKIP_EXACT_DUPLICATE'
-            continue
+    seen = set()
+    for number, row in enumerate(rows, 1):
+        display = row[:len(HEADERS)]
+        username, project, _, _, power, _, _, _, _ = display
+        old_number, project_id, dest_id, drive_id, lot_id, phase_id = row[len(HEADERS):]
         if username not in employees or username not in users:
-            raise ValueError(f'Excel row {row["row"]}: user {username!r} missing from '
+            raise ValueError(f'Query row {number}: user {username!r} missing from '
                              'user_table or auth_user; no users will be created.')
-        ids = []
-        for table, column, value in (
-            ('destination', 'destination', dest), ('drivetrain', 'drivetrain', drive),
-            ('lot', 'lot', lot), ('phase', 'phase', phase),
-        ):
-            key = table, value
-            if key not in cache:
-                cache[key] = one_id(cur, table, column, value)
-            ids.append(cache[key])
-        dest_id, drive_id, lot_id, phase_id = ids
-        cur.execute('''
-            SELECT p.id FROM project_info p
-            JOIN setup s ON s.id = p.setup_id
-            JOIN architecture a ON a.id = s.architecture_id
-            JOIN body_type bt ON bt.id = s.body_type_id
-            LEFT JOIN family f ON f.id = p.family_id
-            WHERE p.project_code = %s AND a.architecturename = %s
-              AND s.destination_id = %s AND s.drivetrain_id = %s
-              AND p.lot_id = %s AND bt.body_type = %s
-              AND COALESCE(f.family_code, '') = %s
-            ORDER BY p.id
-        ''', [project, power, dest_id, drive_id, lot_id, body, family])
-        project_ids = [int(r[0]) for r in cur.fetchall()]
-        if not project_ids:
-            raise ValueError(f'Excel row {row["row"]}: no project matches all dimensions, '
-                             'including Body type and Family.')
+        if phase_id is None:
+            raise ValueError(f'Query row {number}: {username!r} bookmark {old_number} '
+                             'has no matching phase.')
+        for name, value in zip(HEADERS, display):
+            if name not in REPORT_ONLY_FIELDS and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f'Query row {number}: {name} is required.')
         values = (power, project, str(dest_id), str(drive_id), str(lot_id), str(phase_id))
-        if any(len(v) > 255 for v in values) or len(username) > 255:
-            raise ValueError(f'Excel row {row["row"]}: exceeds bookmark varchar(255).')
+        if any(len(value) > 255 for value in (username, *values)):
+            raise ValueError(f'Query row {number}: exceeds bookmark varchar(255).')
         key = (username, values)
-        detail[10:13] = [','.join(map(str, project_ids)), phase_id, None]
-        if key in identities:
-            detail[12] = identities[key]
-            detail[-3] = 'MERGE_SAME_STORED_BOOKMARK'
+        display_key = (display, key)
+        if display_key in seen:
+            decision = 'SKIP_EXACT_DUPLICATE'
+        elif key in identities:
+            decision = 'MERGE_SAME_STORED_BOOKMARK'
         else:
             counters[username] += 1
-            bookmark_number = counters[username]
-            identities[key] = bookmark_number
-            detail[12] = bookmark_number
-            detail[-3] = 'REPLACE_BOOKMARK'
-            inserts.extend((username, bookmark_number, category, value)
+            identities[key] = counters[username]
+            decision = 'REPLACE_BOOKMARK'
+            inserts.extend((username, identities[key], category, value)
                            for category, value in enumerate(values))
+        seen.add(display_key)
+        details.append([number, *display, project_id, phase_id, old_number, identities[key],
+                        decision, 'N/A (bookmark only)', ''])
     return inserts, details
 
 
@@ -174,7 +165,8 @@ def write_report(path, metadata, details, backup, inserts):
     for key, value in metadata.items():
         summary.append([key, value])
     ws = wb.create_sheet('Targets')
-    ws.append(['Excel row', *HEADERS, 'project_id', 'phase_id', 'bookmark_number',
+    ws.append(['Query row', *HEADERS, 'project_id', 'phase_id', 'source_bookmark_number',
+               'bookmark_number',
                'Decision', 'Remaining references', 'Retaining tables'])
     for row in details:
         ws.append(row)
@@ -208,7 +200,6 @@ def write_report(path, metadata, details, backup, inserts):
 
 
 def run(args):
-    rows = load_rows(args.input, args.sheet)
     root = args.backend_root.resolve()
     if not (root / 'backend' / 'settings.py').is_file():
         raise ValueError(f'No backend/settings.py under {root}; set --backend-root.')
@@ -223,10 +214,8 @@ def run(args):
         'mode': 'EXECUTE' if args.execute else 'DRY_RUN', 'status': 'VALIDATING',
         'database': str(connection.settings_dict['NAME']),
         'host': str(connection.settings_dict.get('HOST') or 'localhost'),
-        'input': str(args.input.resolve()), 'sheet': args.sheet,
-        'input_rows': len(rows), 'target_count': len({r['values'][0] for r in rows}),
-        'exact_duplicates_skipped': sum(r['duplicate'] for r in rows),
-        'rows_normalized': sum(r['trimmed'] for r in rows),
+        'source': 'Project-matched bookmark query on the same database',
+        'input_rows': 0, 'target_count': 0, 'exact_duplicates_skipped': 0,
         'planned_deleted': 0, 'planned_inserted': 0,
         'committed_deleted': 0, 'committed_inserted': 0, 'error': '',
     }
@@ -237,15 +226,23 @@ def run(args):
         with connection.cursor() as cur:
             validate_schema(cur)
             backup = read_bookmarks(cur)
+            rows = read_source_rows(cur)
+            users = {r[0] for r in rows}
+            source_bookmarks = {(r[0], r[len(HEADERS)]) for r in rows}
+            existing_bookmarks = {(r[0], r[1]) for r in backup}
+            metadata.update(input_rows=len(rows), target_count=len(users),
+                            bookmarks_excluded_by_query=len(existing_bookmarks - source_bookmarks))
             inserts, details = build_plan(cur, rows)
         metadata.update(planned_deleted=len(backup), planned_inserted=len(inserts),
                         bookmarks_to_import=len(inserts) // 6, status='PREVIEW')
         metadata['merged_dimension_variants'] = sum(
             d[-3] == 'MERGE_SAME_STORED_BOOKMARK' for d in details)
+        metadata['exact_duplicates_skipped'] = sum(d[-3] == 'SKIP_EXACT_DUPLICATE' for d in details)
         print(f"Database: {metadata['database']} | Host: {metadata['host']}")
         print(f"Table: bookmark (ALL users) | DELETE {len(backup)} | INSERT {len(inserts)}")
         print(f"Bookmarks: {len(inserts) // 6} | Users: {metadata['target_count']}")
-        print('Users: ' + ', '.join(sorted({r['values'][0] for r in rows})))
+        print('Users: ' + ', '.join(sorted(users)))
+        print(f"Existing bookmarks excluded by source query: {metadata['bookmarks_excluded_by_query']}")
         print(f"Exact duplicate rows skipped: {metadata['exact_duplicates_skipped']}")
         print(f"Body/Family variants sharing stored identity: {metadata['merged_dimension_variants']}")
         write_report(report, metadata, details, backup, inserts)  # Backup before DELETE.
@@ -269,7 +266,10 @@ def run(args):
                 validate_schema(cur)
                 if read_bookmarks(cur, lock=True) != backup:
                     raise ValueError('bookmark changed after preview. Run again.')
-                current_inserts, _ = build_plan(cur, rows)
+                current_rows = read_source_rows(cur)
+                if current_rows != rows:
+                    raise ValueError('Source query result changed after preview. Run again.')
+                current_inserts, _ = build_plan(cur, current_rows)
                 if current_inserts != inserts:
                     raise ValueError('Lookup data changed after preview. Run again.')
                 cur.execute('DELETE FROM bookmark')
@@ -300,8 +300,6 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input', type=Path, default=RUN_INPUT_FILE)
-    parser.add_argument('--sheet', default=RUN_SHEET)
     parser.add_argument('--backend-root', type=Path, default=RUN_BACKEND_ROOT)
     parser.add_argument('--report-dir', type=Path, default=RUN_REPORT_DIR)
     parser.add_argument('--execute', action='store_true', default=RUN_EXECUTE,

@@ -32,11 +32,14 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+RUN_BACKEND_ROOT = Path("/Users/TrongKieu/untitled/XX0_SPDM-Backend-")
+PROJECT_ROOT = RUN_BACKEND_ROOT
 
 if __name__ == "__main__":
     import django
 
+    if not (RUN_BACKEND_ROOT / "backend" / "settings.py").is_file():
+        raise ValueError(f"Invalid RUN_BACKEND_ROOT: {RUN_BACKEND_ROOT}")
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings")

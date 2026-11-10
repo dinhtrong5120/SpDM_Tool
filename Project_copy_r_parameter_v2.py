@@ -40,6 +40,7 @@ RUN_DESTINATIONS = [
 RUN_EXECUTE = False
 RUN_ASSUME_YES = False
 RUN_ALLOW_EXTERNAL_ORPHANS = False
+RUN_BACKEND_ROOT = Path("/Users/TrongKieu/untitled/XX0_SPDM-Backend-")
 RUN_REPORT_DIRECTORY = Path(__file__).resolve().parent / "output"
 RUN_REPORT_ROW_LIMIT = 100_000
 
@@ -534,7 +535,9 @@ if __name__ == "__main__":
 
     import django
 
-    project_root = Path(__file__).resolve().parents[2]
+    project_root = RUN_BACKEND_ROOT
+    if not (project_root / "backend" / "settings.py").is_file():
+        raise ValueError(f"Invalid RUN_BACKEND_ROOT: {project_root}")
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings")

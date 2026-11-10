@@ -24,6 +24,7 @@ RUN_SOURCE = (28, 27)
 RUN_DESTINATIONS = [(1028, 27), (1029, 27), (1030, 27), (1031, 27), (1032, 27),(1033, 27),(1034, 27)]  # Ví dụ: [(1020, 35), (1021, 27)]
 RUN_EXECUTE = False
 RUN_ASSUME_YES = False
+RUN_BACKEND_ROOT = Path("/Users/TrongKieu/untitled/XX0_SPDM-Backend-")
 RUN_REPORT_DIRECTORY = Path(__file__).resolve().parent / "output"
 DEFAULT_USECASE_ID = 999999
 RELATED_COLUMNS = {
@@ -353,7 +354,9 @@ if __name__ == "__main__":
 
     import django
 
-    project_root = Path(__file__).resolve().parents[2]
+    project_root = RUN_BACKEND_ROOT
+    if not (project_root / "backend" / "settings.py").is_file():
+        raise ValueError(f"Invalid RUN_BACKEND_ROOT: {project_root}")
     if str(project_root) not in sys.path:
         sys.path.insert(0, str(project_root))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings")

@@ -18,6 +18,7 @@ RUN_PHASE_ID = 16
 RUN_SOURCE_DATABASE = "dev_spdm"
 RUN_TARGET_DATABASE = "spdm"
 RUN_EXECUTE = False
+RUN_BACKEND_ROOT = Path("/Users/TrongKieu/untitled/XX0_SPDM-Backend-")
 RUN_REPORT_DIR = Path(__file__).resolve().parents[2] / "outputs" / "project_copy"
 
 # Reviewed against project/views.py, utils/{project,se,rlist,scenario_config}_module.py,
@@ -985,7 +986,9 @@ def main(argv=None):
     if args.source_db == args.target_db:
         parser.error("Source and target databases must differ")
     # Validate arguments before Django initialization: --help never opens a DB.
-    root = Path(__file__).resolve().parents[2]
+    root = RUN_BACKEND_ROOT
+    if not (root / "backend" / "settings.py").is_file():
+        raise ValueError(f"Invalid RUN_BACKEND_ROOT: {root}")
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "backend.settings")
