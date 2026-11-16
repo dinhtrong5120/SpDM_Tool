@@ -18,8 +18,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-import pandas as pd
-
 RUN_BACKEND_ROOT = Path("/Users/TrongKieu/untitled/XX0_SPDM-Backend-")
 PROJECT_ROOT = RUN_BACKEND_ROOT
 
@@ -47,10 +45,25 @@ else:
 
 # PyCharm Run configuration. Preview first, then review the Excel report.
 RUN_R_PARAMETER_IDS = [
-    123123367,
-    123123368,
-    123123369
+    210004,
+    290130,
+    290131,
+    290464,
+    290645,
+    290647,
+    290649,
+    290646,
+    290648,
+    290650,
+    290957,
+    290594,
+    290958,
+    123123352,
+    123123353,
+    123123311,
+    123123312
 ]
+# import pandas as pd
 # df = pd.read_excel("/Users/TrongKieu/Downloads/QR0023_未使用R項目.xlsx")
 # RUN_R_PARAMETER_IDS = df['r_parameter_id'].tolist()
 
@@ -578,20 +591,40 @@ def fetch_snapshot(
     return TableSnapshot(table_name, action, columns, rows, total_rows)
 
 
-def count_scenario_references(cursor, ids: Sequence[int], *, lock_rows: bool = False) -> int:
+def fetch_scenario_references(
+    cursor, ids: Sequence[int], *, lock_rows: bool = False
+) -> list[tuple[int, int]]:
+    """Return (R parameter ID, Scenario Master ID), including inactive rows."""
+    if not ids:
+        return []
     scenario_key = ("test_senario_list_parameter", "rflid")
     columns = fetch_existing_columns(cursor, [scenario_key])
     if scenario_key not in columns:
-        return 0
+        return []
     if ("test_senario_list_parameter", "rflcategory") not in columns:
         raise RuntimeError("Thiếu rflcategory để phân biệt liên kết R/F/L của Scenario Master.")
     lock_clause = " FOR UPDATE" if lock_rows else ""
     cursor.execute(
-        f"SELECT id FROM test_senario_list_parameter WHERE rflcategory = %s "
-        f"AND rflid IN ({make_placeholders(ids)}){lock_clause}",
+        f"SELECT rflid, id FROM test_senario_list_parameter WHERE rflcategory = %s "
+        f"AND rflid IN ({make_placeholders(ids)}) ORDER BY rflid, id{lock_clause}",
         ["R", *ids],
     )
-    return len(cursor.fetchall())
+    return [(int(r_id), int(scenario_id)) for r_id, scenario_id in cursor.fetchall()]
+
+
+def scenario_block_message(references: Sequence[tuple[int, int]]) -> str:
+    by_parameter: dict[int, set[int]] = defaultdict(set)
+    for parameter_id, scenario_id in references:
+        by_parameter[parameter_id].add(scenario_id)
+    details = "; ".join(
+        f"R parameter {parameter_id} -> Scenario Master IDs "
+        f"[{', '.join(map(str, sorted(scenario_ids)))}]"
+        for parameter_id, scenario_ids in sorted(by_parameter.items())
+    )
+    return (
+        f"Scenario Master còn tham chiếu R parameter: {details}. "
+        "Hãy remap trước khi xóa."
+    )
 
 
 def plan_order_cleanup(
@@ -642,9 +675,13 @@ def collect_snapshots(
              for change in order_changes[:config.report_row_limit]],
             len(order_changes),
         ))
-    scenario_count = count_scenario_references(cursor, config.r_parameter_ids)
-    if scenario_count:
-        snapshots.append(TableSnapshot("test_senario_list_parameter", "BLOCK", [], [], scenario_count))
+    scenario_references = fetch_scenario_references(cursor, config.r_parameter_ids)
+    if scenario_references:
+        snapshots.append(TableSnapshot(
+            "test_senario_list_parameter", "BLOCK",
+            ["r_parameter_id", "scenario_master_id"],
+            scenario_references, len(scenario_references),
+        ))
     return snapshots
 
 
@@ -657,8 +694,11 @@ def delete_rows(
     deleted_counts: dict[str, int] = {}
     with transaction.atomic():
         with connection.cursor() as cursor:
-            if count_scenario_references(cursor, config.r_parameter_ids, lock_rows=True):
-                raise RuntimeError("Scenario Master còn tham chiếu R parameter. Hãy remap trước khi xóa.")
+            scenario_references = fetch_scenario_references(
+                cursor, config.r_parameter_ids, lock_rows=True
+            )
+            if scenario_references:
+                raise RuntimeError(scenario_block_message(scenario_references))
             current_counts = {
                 table_name: count_rows_for_paths(
                     cursor,
@@ -956,7 +996,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             if item.table_name in EXTERNAL_RESOURCE_TABLES and item.total_rows > 0
         }
 
-        scenario_count = next((item.total_rows for item in snapshots if item.action == "BLOCK"), 0)
+        scenario_references = [
+            row for item in snapshots if item.action == "BLOCK" for row in item.rows
+        ]
+        scenario_count = len(scenario_references)
         print_separator()
         print("XEM TRƯỚC XÓA R PARAMETER")
         print_separator()
@@ -981,7 +1024,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"master_list_order: {len(order_changes)} dòng sẽ được cập nhật.")
         if scenario_count:
             print(f"Scenario Master: {scenario_count} liên kết R sẽ chặn xóa.")
+            print(scenario_block_message(scenario_references))
         preview_message = "Đã xem trước; chưa xóa dữ liệu."
+        if scenario_references:
+            preview_message += " " + scenario_block_message(scenario_references)
         if external_impacts:
             preview_message += " Tài nguyên ngoài DB: " + ", ".join(
                 f"{table}={count}" for table, count in external_impacts.items()
@@ -1027,7 +1073,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         expected_confirmation = confirmation_text(config, database_name)
         if scenario_count:
-            raise RuntimeError("Scenario Master còn tham chiếu R parameter. Hãy remap trước khi xóa.")
+            raise RuntimeError(scenario_block_message(scenario_references))
 
         if not config.assume_yes:
             print_separator()
