@@ -13,8 +13,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
-
+from typing import Any, Iterable, Sequence
 
 RUN_BACKEND_ROOT = Path("/Users/TrongKieu/untitled/XX0_SPDM-Backend-")
 PROJECT_ROOT = RUN_BACKEND_ROOT
@@ -32,7 +31,6 @@ if __name__ == "__main__":
     django.setup()
 
 from django.db import connection, transaction  # noqa: E402
-
 
 # PyCharm Run-button configuration. Preview first, then explicitly enable run.
 RUN_OLD_R_PARAMETER_IDS = [290938]
@@ -311,6 +309,7 @@ def build_reference_plan(
     *,
     lock_rows: bool,
     check_unique: bool = True,
+    allow_shared_scenario_target: bool = False,
 ) -> ReferencePlan:
     table = quote_identifier(reference.table)
     column = quote_identifier(reference.column)
@@ -334,7 +333,7 @@ def build_reference_plan(
         if check_unique and any(row_counts)
         else ()
     )
-    if reference_scope(reference) and any(row_counts):
+    if reference_scope(reference) and any(row_counts) and not allow_shared_scenario_target:
         mapping = dict(mappings)
         values = tuple(dict.fromkeys([*mapping, *mapping.values()]))
         active_ids = {
@@ -593,6 +592,7 @@ def build_plan(
     new_id: int,
     *,
     lock_rows: bool,
+    allow_shared_scenario_target: bool = False,
 ) -> MigrationPlan:
     all_parameter_ids = [*old_ids, new_id]
     placeholders = make_placeholders(all_parameter_ids)
@@ -648,6 +648,7 @@ def build_plan(
                 reference,
                 direct_mapping,
                 lock_rows=lock_rows,
+                allow_shared_scenario_target=allow_shared_scenario_target,
             )
         )
 
